@@ -45,7 +45,7 @@ It compares four selectors. For undone commits, the report also scores `nearby` 
 
 ### Planted bugs: does it notice at all?
 
-100 small bugs in each of two open-source projects, planted in source files that at least 3 others import. The number that matters is **bugs called safe**: something broke, but every test the selector picked still passed.
+100 small bugs in each of three open-source projects, planted in source files that at least 3 others import. The number that matters is **bugs called safe**: something broke, but every test the selector picked still passed.
 
 **[h3](https://github.com/h3js/h3): tests sit in a separate folder.** 86 of the 100 bugs broke a test.
 
@@ -65,9 +65,18 @@ It compares four selectors. For undone commits, the report also scores `nearby` 
 | `vitest` | 0 of 88 | 0 | 42.5% |
 | `coverage` | 0 of 88 | 0 | 18.4% |
 
+**[Vue core](https://github.com/vuejs/core): many packages, each with its own test folder.** 82 of the 100 bugs broke a test.
+
+| Selector | Broken bugs called safe | Bugs with any missed failure | Share of test time |
+|---|---|---|---|
+| `nearby` | **41 of 82** (30 with no test picked) | 68 | 0.4% |
+| `nearby + name search` | **34 of 82** (21 with no test picked) | 64 | 5.2% |
+| `vitest` | 0 of 82 | 0 | 56.6% |
+| `coverage` | 0 of 82 | 0 | 25.3% |
+
 ### Old recordings: does `coverage` survive them?
 
-A real tool can't record the whole suite before every edit. So the same 200 bugs were scored again using recordings made on older versions of each project. Each cell shows broken bugs called safe, then bugs with any missed failure, then share of test time.
+A real tool can't record the whole suite before every edit. So the same bugs were scored again using recordings made on older versions of each project. Each cell shows broken bugs called safe, then bugs with any missed failure, then share of test time.
 
 | Recording made | h3 | h3, edited tests re-recorded | Hono | Hono, edited tests re-recorded |
 |---|---|---|---|---|
@@ -80,7 +89,30 @@ A real tool can't record the whole suite before every edit. So the same 200 bugs
 
 **Every extra miss was in a test file edited after the recording.** Changes to the source code alone caused none. So the fix is to record a test file again when it's edited, which is when it would be run anyway.
 
-Simply running all edited tests every time also removed those misses, but cost far more: 58% of test time in h3 and 41% in Hono after 14 days.
+That fix was found by looking at the misses in h3 and Hono, so Vue core was used to test it without changing anything:
+
+| Recording made | Vue core | Vue core, edited tests re-recorded |
+|---|---|---|
+| just before | 0 / 0 / 25% | |
+| 1 day earlier | 0 / 0 / 25% | 0 / 0 / 25% |
+| 7 days earlier | 0 / 6 / 27% | 0 / 0 / 27% |
+| 14 days earlier | 0 / 6 / 28% | 0 / 0 / 27% |
+| 56 days earlier | 0 / 16 / 32% | 0 / 0 / 27% |
+| 90 days earlier | 0 / 24 / 32% | 0 / 0 / 27% |
+
+It held, and again every extra miss was in an edited test file. Simply running all edited tests every time also removed the misses, but cost far more: 41% to 58% of test time after 14 days.
+
+### What recording costs
+
+The full suite, timed 5 times each way, taking turns:
+
+| Project | Normal | While recording | Extra | Recording size |
+|---|---|---|---|---|
+| Vue core | 9.9 s | 11.3 s | 14% | 5.1 MB |
+| Hono | 7.4 s | 8.2 s | 11% | 5.0 MB |
+| h3 | 5.3 s | 6.0 s | 13% | 4.7 MB |
+
+**These suites are already fast.** Skipping three quarters of a 10-second run saves seconds. The saving would matter for suites that take minutes, and none of those have been tested here.
 
 ### Undone commits: real changes from history
 
@@ -95,25 +127,28 @@ The newest 50 commits in each project that changed both source and tests. Undoin
 
 ### What this shows
 
-- **Guessing by name is risky when tests live away from the code.** In h3 it called about half of the broken bugs safe, and searching for the function name still left a quarter.
+- **Guessing by name is risky when tests live away from the code.** In h3 and Vue it called about half of the broken bugs safe. Searching for the function name still left a quarter in h3 and two fifths in Vue.
 - **When tests sit beside the code, guessing is usually enough to notice.** In Hono it called 4 of 88 safe, though it often saw only part of the damage.
 - **Running the tests you just edited helps only if you edited the right ones.** That nearly closed the gap for past commits, but a bug in shared code comes with no such hint.
 - **Vitest's free `--changed` option noticed every broken bug.** Use it if you don't already.
-- **Recorded coverage noticed them all too, for a third to under half of Vitest's test time.** That saving is what a smarter selector has to offer, before paying for the recordings.
+- **Recorded coverage noticed them all too, for a third to under half of Vitest's test time.** That saving is what a smarter selector has to offer.
+- **Recordings stay useful for months** if edited test files are recorded again, and recording adds 11% to 14% to a run.
 
 ### What it doesn't show
 
-- **Two projects aren't enough to generalise**, and they gave quite different answers.
-- **Noticing all 174 broken bugs doesn't mean never missing one.** The true rate could still be nearly 2%.
+- **It doesn't show time saved on the clock.** Test time is added up across files, and the suites here take 10 seconds or less.
+- **Three projects aren't enough to generalise.** All are well-tested libraries with fast unit tests, not apps with slow ones.
+- **Noticing all 256 broken bugs doesn't mean never missing one.** The true rate could still be about 1%.
 - **Planted bugs aren't agent mistakes.** They are small, random, and only in shared code.
-- **Recording has a cost that isn't counted.** The full suite has to be recorded at least once, and edited tests again after each edit.
 
 <details>
 <summary>Data notes</summary>
 
 - Planted bugs used `--plant --count 100`, with the default seed and `--shared-by`, on the same commits and test folders as below. `nearby + name search` was added after the runs and scored from their recorded data.
-- Recording ages count back from the tested commit's date. The oldest spans 119 commits in h3 and 253 in Hono.
-- Re-recording edited tests was thought of after seeing the misses, so it needs confirming on another project. It is also slightly optimistic: those tests use a recording from the tested commit, not from the moment they were edited.
+- Recording ages count back from the tested commit's date. The oldest spans 119 commits in h3, 253 in Hono and 205 in Vue core.
+- Timings come from one shared, busy Mac, using medians. One of h3's five rounds was disrupted and went the other way.
+- Vue core at `2f58b137`, using `--src packages --projects unit,unit-gc,unit-jsdom`, so without its browser tests. It was chosen before any score was known: active, well known, not a web server, and with tests outside the source folder. Files imported only through package names, not relative paths, don't count as shared.
+- Re-recording edited tests is scored slightly optimistically: those tests use a recording from the tested commit, not from the moment they were edited.
 - The one failure `vitest` and `coverage` missed in h3 was a bundle-size check: the planted bug made the code slightly longer. It reads the source through a bundler, not an import.
 - When a bug makes tests time out, the file may be cut off and counted as one failure, so failure counts can vary between runs.
 - In h3, 13 flaky failures were discarded, and 21 bugs were scored in a worktree where one test already failed. That test's failures were ignored.
@@ -122,7 +157,7 @@ The newest 50 commits in each project that changed both source and tests. Undoin
 - Undone commits, h3 at `238aa8a`, using `--tests test`. In 39 of its 50 commits, 1 to 4 tests already failed before the break, under today's installed dependencies or without a build. Those failures were ignored, as were 13 flaky ones.
 - Two Hono commits made a test loop forever. Those count as failures.
 - Vitest's own selection crashed on two Hono commits where undoing the change deleted a file. Those are scored as running everything.
-- Full reports: planted bugs in [Hono](benchmarks/hono-planted.md) and [h3](benchmarks/h3-planted.md), undone commits in [Hono](benchmarks/hono.md) and [h3](benchmarks/h3.md). Raw data is beside them.
+- Full reports: planted bugs in [Hono](benchmarks/hono-planted.md), [h3](benchmarks/h3-planted.md) and [Vue core](benchmarks/vue-planted.md), undone commits in [Hono](benchmarks/hono.md) and [h3](benchmarks/h3.md). Raw data is beside them.
 
 </details>
 
@@ -164,6 +199,7 @@ If a run is interrupted, use the same command again and it carries on from the l
 | `--shared-by` | `3` | Plant only in files imported by at least this many others |
 | `--seed` | `1` | Change it to plant a different set of bugs |
 | `--ages` | none | With `--plant`, also score recordings this many days old, such as `1,7,30`. Can be added to a finished run |
+| `--time` | none | Only time the full suite with and without recording, this many times each |
 | `--since`, `--until` | whole history, `HEAD` | Limit the commit range. Every commit is tested with the dependencies installed now, so avoid going back past big upgrades |
 | `--projects` | all | Comma-separated Vitest project names to include |
 | `--config` | the repo's own | Use a different Vitest config |
@@ -176,8 +212,8 @@ Replays happen in temporary Git worktrees that are removed afterwards, so your c
 ## Limits
 
 - **Both kinds of break are stand-ins** for a mistake made while editing. An undone commit's failures often sit in tests it edited, which are easier to find, so the report counts the others separately.
-- **Coverage is fresh unless you use `--ages`.** Old recordings were tested only with planted bugs, on one snapshot of each project. No planted bug was in a file newer than the recording.
-- **Recording isn't free.** It needs a full suite run, and that cost isn't included in the test time shown.
+- **Coverage is fresh unless you use `--ages`.** Old recordings were tested only with planted bugs, on one snapshot of each project. Only one planted bug was in a file newer than the recording.
+- **Recording isn't free.** It needs a full suite run and makes tests 11% to 14% slower. That cost isn't included in the test time shown.
 - **Test time is a sum** of each file's own duration, not time on the clock.
 - **Whole files only.** It doesn't select individual tests.
 - **Not covered:** code run in child processes or worker threads, and type errors that only `tsc` catches.

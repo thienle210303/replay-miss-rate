@@ -20,6 +20,7 @@ const { values: opt } = parseArgs({
     'shared-by': { type: 'string', default: '3' },
     seed: { type: 'string', default: '1' },
     ages: { type: 'string' },
+    time: { type: 'string' },
     config: { type: 'string' },
     projects: { type: 'string' },
     jobs: { type: 'string', default: '3' },
@@ -294,11 +295,38 @@ async function scoreOldRecording(dir, days) {
   return { recording, selections }
 }
 
+/** Print how much longer the full suite takes when it is being recorded. */
+async function timeRecording(dir, rounds) {
+  const covDir = path.join(dir, '.replay-coverage')
+  fs.mkdirSync(covDir)
+  const run = async (env) => {
+    const started = performance.now()
+    const files = Object.values(await runTests(dir, [testDir], 15 * 60_000, env))
+    return { clock: performance.now() - started, tests: files.reduce((sum, f) => sum + f.ms, 0) }
+  }
+  await run({}) // fills the transform cache, so no timed run pays for it
+  const plain = []
+  const recorded = []
+  for (let i = 0; i < rounds; i++) {
+    // swap the order each round, so a busy spell on the machine doesn't always hit the same side
+    const sides = [() => run({}).then((t) => plain.push(t)), () => run({ REPLAY_COVERAGE: covDir }).then((t) => recorded.push(t))]
+    for (const side of i % 2 ? sides.reverse() : sides) await side()
+  }
+  const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+  for (const kind of ['clock', 'tests']) {
+    const [a, b] = [plain, recorded].map((side) => median(side.map((t) => t[kind])) / 1000)
+    const each = plain.map((t, i) => (100 * (recorded[i][kind] / t[kind] - 1)).toFixed(0) + '%')
+    console.log(`${kind}: ${a.toFixed(1)}s plain, ${b.toFixed(1)}s recorded, ${(100 * (b / a - 1)).toFixed(0)}% more (rounds: ${each.join(', ')})`)
+  }
+  const bytes = fs.readdirSync(covDir).reduce((sum, f) => sum + fs.statSync(path.join(covDir, f)).size, 0)
+  console.log(`recording size: ${(bytes / 1e6).toFixed(1)} MB`)
+}
+
 const bugs = opt.plant ? Object.fromEntries(plantBugs().map((b) => [b.id, b])) : null
 const base = git(repo, 'rev-parse', '--short', opt.until).trim()
 // each entry is a commit to undo or, with --plant, a bug to add to one commit
-const commits = bugs ? Object.keys(bugs) : pickCommits()
-const previous = fs.existsSync(opt.out) ? JSON.parse(fs.readFileSync(opt.out, 'utf8')) : null
+const commits = opt.time ? [] : bugs ? Object.keys(bugs) : pickCommits()
+const previous = !opt.time && fs.existsSync(opt.out) ? JSON.parse(fs.readFileSync(opt.out, 'utf8')) : null
 if (previous && String(previous.commits) !== String(commits)) {
   throw new Error(`${opt.out} holds a different set of ${bugs ? 'bugs' : 'commits'}; pass another --out`)
 }
@@ -315,7 +343,7 @@ const queue = commits.filter((c) => !finished.has(c))
 const ages = opt.ages?.split(',').map(Number) ?? []
 const ageQueue = [...ages]
 const aged = {}
-console.log(`replaying ${queue.length} of ${commits.length} ${bugs ? 'planted bugs' : 'commits'}`)
+if (!opt.time) console.log(`replaying ${queue.length} of ${commits.length} ${bugs ? 'planted bugs' : 'commits'}`)
 
 const dirs = []
 const cleanUp = () => {
@@ -330,6 +358,10 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   })
 }
 try {
+  if (opt.time) {
+    dirs.push(makeWorktree(0))
+    await timeRecording(dirs[0], +opt.time)
+  }
   for (let i = 0; i < Math.min(+opt.jobs, Math.max(queue.length, ages.length)); i++) dirs.push(makeWorktree(i))
   await Promise.all(
     [...dirs].map(async (dir) => {
