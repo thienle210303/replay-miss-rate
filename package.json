@@ -1,7 +1,7 @@
 {
   "name": "replay-miss-rate",
   "version": "0.1.0",
-  "description": "Replay past commits to measure how many real test failures a test selector would miss.",
+  "description": "Break code on purpose to measure how many real test failures a test selector would miss.",
   "type": "module",
   "license": "MIT",
   "bin": { "replay-miss-rate": "./replay.mjs" },

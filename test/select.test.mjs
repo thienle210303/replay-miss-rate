@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { changedLines, enclosingFunctions, selectByCoverage, selectNearby } from '../lib/select.mjs'
+import { changedLines, enclosingFunctions, selectByCoverage, selectByName, selectNearby } from '../lib/select.mjs'
 
 const source = `const LIMIT = 1
 export const outer = (a) => {
@@ -51,4 +51,13 @@ test('nearby selection matches siblings and same-named tests', () => {
   assert.deepEqual(pick('src/a/x.ts'), [tests[0]])
   assert.deepEqual(pick('src/core/Z.ts'), [tests[2]])
   assert.deepEqual(pick('src/core/index.ts'), [])
+})
+
+test('name search finds whole-word mentions of the edited function', () => {
+  const tests = { 'a.test.ts': 'outer(1)', 'b.test.ts': 'outerMost(1)', 'c.test.ts': 'box.size' }
+  const pick = (line) =>
+    [...selectByName(Object.keys(tests).map((t) => `|${t}`), { 'a.ts': [[line, line]] }, () => source, (t) => tests[t])]
+  assert.deepEqual(pick(4), ['|a.test.ts'])
+  assert.deepEqual(pick(13), ['|c.test.ts'])
+  assert.deepEqual(pick(1), [])
 })

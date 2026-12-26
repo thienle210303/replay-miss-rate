@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { changedLines, isTest, selectByCoverage, selectNearby } from './lib/select.mjs'
+import { pickBugs, sharedFiles } from './lib/plant.mjs'
+import { changedLines, isTest, selectByCoverage, selectByName, selectNearby } from './lib/select.mjs'
 import { linkDependencies } from './lib/worktree.mjs'
 
 const { values: opt } = parseArgs({
@@ -15,6 +16,9 @@ const { values: opt } = parseArgs({
     since: { type: 'string' },
     until: { type: 'string', default: 'HEAD' },
     count: { type: 'string', default: '50' },
+    plant: { type: 'boolean', default: false },
+    'shared-by': { type: 'string', default: '3' },
+    seed: { type: 'string', default: '1' },
     config: { type: 'string' },
     projects: { type: 'string' },
     jobs: { type: 'string', default: '3' },
@@ -22,7 +26,7 @@ const { values: opt } = parseArgs({
     out: { type: 'string', default: 'results.json' },
   },
 })
-if (!opt.repo) throw new Error('usage: replay.mjs --repo <path> [--since <commit>] [--count 50]')
+if (!opt.repo) throw new Error('usage: replay.mjs --repo <path> [--since <commit>] [--count 50] [--plant]')
 
 const repo = fs.realpathSync(opt.repo)
 const srcDir = opt.src.replace(/\/$/, '') + '/'
@@ -43,6 +47,18 @@ function pickCommits() {
   }
   return picked
 }
+
+/** Bugs for shared source files, chosen without looking at any test result or recording. */
+function plantBugs() {
+  const files = git(repo, 'ls-tree', '-r', '--name-only', opt.until, '--', srcDir).trim().split('\n').filter(isSource)
+  const sources = Object.fromEntries(files.map((f) => [f, git(repo, 'show', `${opt.until}:${f}`)]))
+  return pickBugs(sources, sharedFiles(sources, +opt['shared-by']), +opt.count, +opt.seed)
+}
+
+// Vitest selects every test when it sees a changed config, and to Git the harness's own config is a new file
+const ignoreFile = path.join(tmp, 'ignore')
+fs.writeFileSync(ignoreFile, '.replay*\n')
+const hideOwnFiles = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: ignoreFile }
 
 const running = new Set()
 const killGroup = (child) => {
@@ -149,14 +165,14 @@ export default {
   return dir
 }
 
-async function replay(dir, sha) {
+/** Healthy run: baseline result plus the coverage a selector would have on hand. */
+async function record(dir, sha) {
   git(dir, 'reset', '-q', '--hard', sha)
   git(dir, 'clean', '-fdq', '--', srcDir, testDir)
   const covDir = path.join(dir, '.replay-coverage')
   fs.rmSync(covDir, { recursive: true, force: true })
   fs.mkdirSync(covDir)
 
-  // 1. Healthy commit: baseline result plus the coverage a selector would have on hand.
   const started = Date.now()
   const clean = await runTests(dir, [testDir], 15 * 60_000, { REPLAY_COVERAGE: covDir })
   // broken code can loop forever; three times the healthy duration is long enough to call it hung
@@ -164,37 +180,58 @@ async function replay(dir, sha) {
   const coverage = Object.fromEntries(
     fs.readdirSync(covDir).map((f) => JSON.parse(fs.readFileSync(path.join(covDir, f), 'utf8')))
   )
-  const tests = Object.keys(clean)
-  const unrecorded = tests.filter((t) => !coverage[t])
+  return { clean, limitMs, coverage }
+}
 
-  // 2. Break it: put the source back to its parent version and keep the new tests.
+/** Break a recorded commit by putting its source back to the parent version, keeping the new tests. */
+function undo(dir, sha) {
   const changed = git(dir, 'diff', '--no-renames', '--name-only', `${sha}^`, sha).trim().split('\n')
   const touched = changed.filter(isSource)
   const parentFiles = new Set(git(dir, 'ls-tree', '-r', '--name-only', `${sha}^`, '--', srcDir).split('\n'))
   const existing = touched.filter((f) => parentFiles.has(f))
   if (existing.length) git(dir, 'checkout', '-q', `${sha}^`, '--', ...existing)
   for (const f of touched) if (!parentFiles.has(f)) fs.rmSync(path.join(dir, f), { force: true })
+  return { touched, editedTests: changed.filter(isTest), subject: git(dir, 'log', '-1', '--format=%s', sha).trim() }
+}
+
+/** Break a recorded commit by planting one bug. No test is edited, so nothing hints at what to run. */
+function plant(dir, sha, bug) {
+  git(dir, 'reset', '-q', '--hard', sha)
+  const target = path.join(dir, bug.file)
+  const source = fs.readFileSync(target, 'utf8')
+  fs.writeFileSync(target, source.slice(0, bug.start) + bug.text + source.slice(bug.end))
+  return { touched: [bug.file], editedTests: [], subject: bug.id }
+}
+
+async function score(dir, sha, { clean, limitMs, coverage }, { touched, editedTests, subject }) {
+  const tests = Object.keys(clean)
+  const unrecorded = tests.filter((t) => !coverage[t])
   const diff = git(dir, 'diff', '-U0', '--no-renames', '--no-ext-diff', sha, '--', ...touched)
 
-  // 3. Selectors choose before seeing any result.
-  const listed = await vitest(dir, ['list', '--filesOnly', '--json', '--changed', sha, testDir], {}, limitMs)
+  // Selectors choose before seeing any result.
+  const listed = await vitest(dir, ['list', '--filesOnly', '--json', '--changed', sha, testDir], hideOwnFiles, limitMs)
   let related = null
   try {
     related = JSON.parse(listed.stdout.slice(listed.stdout.indexOf('[')))
   } catch {} // vitest crashes when an edited file was deleted; the only safe answer is "run everything"
+  const changed = changedLines(diff)
+  const readSource = (f) => git(dir, 'show', `${sha}:${f}`)
+  const readTest = (f) => fs.readFileSync(path.join(dir, f), 'utf8')
+  const nearby = selectNearby(tests, touched)
   const selected = {
-    nearby: [...selectNearby(tests, touched)],
+    nearby: [...nearby],
+    'nearby + name search': [...new Set([...nearby, ...selectByName(tests, changed, readSource, readTest)])],
     vitest: related?.map((r) => `${r.projectName ?? ''}|${path.relative(dir, r.file)}`) ?? tests,
     // a test with no recording is always run
     coverage: [
       ...new Set([
-        ...selectByCoverage(coverage, changedLines(diff), (f) => git(dir, 'show', `${sha}:${f}`)),
+        ...selectByCoverage(coverage, changed, readSource),
         ...unrecorded,
       ]),
     ],
   }
 
-  // 4. Truth: failures from the full suite that repeat on a second run and were not there before.
+  // Truth: failures from the full suite that repeat on a second run and were not there before.
   const before = new Set(failures(clean))
   const first = failures(await runTests(dir, [testDir], limitMs)).filter((f) => !before.has(f))
   let truth = []
@@ -204,10 +241,9 @@ async function replay(dir, sha) {
     truth = first.filter((f) => repeated.has(f))
   }
   return {
-    sha,
-    subject: git(dir, 'log', '-1', '--format=%s', sha).trim(),
+    subject,
     touched,
-    editedTests: changed.filter(isTest),
+    editedTests,
     testMs: Object.fromEntries(tests.map((t) => [t, clean[t].ms])),
     cleanFailures: before.size,
     flaky: first.length - truth.length,
@@ -218,16 +254,19 @@ async function replay(dir, sha) {
   }
 }
 
-const commits = pickCommits()
+const bugs = opt.plant ? Object.fromEntries(plantBugs().map((b) => [b.id, b])) : null
+const base = git(repo, 'rev-parse', '--short', opt.until).trim()
+// each entry is a commit to undo or, with --plant, a bug to add to one commit
+const commits = bugs ? Object.keys(bugs) : pickCommits()
 const previous = fs.existsSync(opt.out) ? JSON.parse(fs.readFileSync(opt.out, 'utf8')) : null
 if (previous && String(previous.commits) !== String(commits)) {
-  throw new Error(`${opt.out} holds a different set of commits; pass another --out`)
+  throw new Error(`${opt.out} holds a different set of ${bugs ? 'bugs' : 'commits'}; pass another --out`)
 }
 const results = previous?.results ?? []
 const errors = []
 const finished = new Set(results.map((r) => r.sha))
 const queue = commits.filter((c) => !finished.has(c))
-console.log(`replaying ${queue.length} of ${commits.length} commits`)
+console.log(`replaying ${queue.length} of ${commits.length} ${bugs ? 'planted bugs' : 'commits'}`)
 
 const dirs = []
 const cleanUp = () => {
@@ -245,9 +284,12 @@ try {
   for (let i = 0; i < Math.min(+opt.jobs, queue.length); i++) dirs.push(makeWorktree(i))
   await Promise.all(
     [...dirs].map(async (dir) => {
+      const healthy = bugs && (await record(dir, base))
       for (let sha; (sha = queue.shift()); ) {
         try {
-          const r = await replay(dir, sha)
+          const r = bugs
+            ? { sha, ...(await score(dir, base, healthy, plant(dir, base, bugs[sha]))) }
+            : { sha, ...(await score(dir, sha, await record(dir, sha), undo(dir, sha))) }
           results.push(r)
           const missed = Object.entries(r.selected).map(
             ([k, s]) => `${k} ${r.truth.filter((f) => !s.includes(fileOf(f))).length}`
@@ -257,7 +299,7 @@ try {
           errors.push({ sha, error: String(e.message).slice(0, 2000) })
           console.error(`${sha} ERROR ${String(e.message).slice(0, 500)}`)
         }
-        fs.writeFileSync(opt.out, JSON.stringify({ repo: path.basename(repo), commits, results, errors }))
+        fs.writeFileSync(opt.out, JSON.stringify({ repo: path.basename(repo), planted: opt.plant, commits, results, errors }))
       }
     })
   )

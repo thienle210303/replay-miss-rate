@@ -5,7 +5,7 @@
 - of those failures, in test files the commit did not edit: 34
 - commits where a test hung: 2
 - flaky failures discarded: 0
-- commits with failures before the change was undone (ignored): 0
+- commits with failures before the break (ignored): 0
 - commits where vitest's own selection crashed, so it ran everything: 2
 
 | Selector | Failing tests missed | Missed in unedited test files | Commits with a miss | Broken commits it called safe | Share of test time |
