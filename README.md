@@ -65,6 +65,23 @@ It compares four selectors. For undone commits, the report also scores `nearby` 
 | `vitest` | 0 of 88 | 0 | 42.5% |
 | `coverage` | 0 of 88 | 0 | 18.4% |
 
+### Old recordings: does `coverage` survive them?
+
+A real tool can't record the whole suite before every edit. So the same 200 bugs were scored again using recordings made on older versions of each project. Each cell shows broken bugs called safe, then bugs with any missed failure, then share of test time.
+
+| Recording made | h3 | h3, edited tests re-recorded | Hono | Hono, edited tests re-recorded |
+|---|---|---|---|---|
+| just before | 0 / 1 / 22% | | 0 / 0 / 18% | |
+| 1 day earlier | 1 / 2 / 22% | 0 / 1 / 22% | 0 / 0 / 18% | 0 / 0 / 18% |
+| 7 days earlier | 1 / 2 / 25% | 0 / 1 / 24% | 0 / 1 / 18% | 0 / 0 / 18% |
+| 14 days earlier | 2 / 7 / 27% | 0 / 1 / 24% | 0 / 1 / 18% | 0 / 0 / 18% |
+| 56 days earlier | 2 / 7 / 28% | 0 / 1 / 24% | 0 / 12 / 22% | 0 / 0 / 19% |
+| 90 days earlier | 2 / 15 / 31% | 0 / 1 / 23% | 0 / 11 / 22% | 0 / 0 / 19% |
+
+**Every extra miss was in a test file edited after the recording.** Changes to the source code alone caused none. So the fix is to record a test file again when it's edited, which is when it would be run anyway.
+
+Simply running all edited tests every time also removed those misses, but cost far more: 58% of test time in h3 and 41% in Hono after 14 days.
+
 ### Undone commits: real changes from history
 
 The newest 50 commits in each project that changed both source and tests. Undoing them broke something in 46 Hono commits (233 failing tests) and 47 h3 commits (389).
@@ -89,12 +106,14 @@ The newest 50 commits in each project that changed both source and tests. Undoin
 - **Two projects aren't enough to generalise**, and they gave quite different answers.
 - **Noticing all 174 broken bugs doesn't mean never missing one.** The true rate could still be nearly 2%.
 - **Planted bugs aren't agent mistakes.** They are small, random, and only in shared code.
-- **The coverage was fresh.** See [Limits](#limits).
+- **Recording has a cost that isn't counted.** The full suite has to be recorded at least once, and edited tests again after each edit.
 
 <details>
 <summary>Data notes</summary>
 
 - Planted bugs used `--plant --count 100`, with the default seed and `--shared-by`, on the same commits and test folders as below. `nearby + name search` was added after the runs and scored from their recorded data.
+- Recording ages count back from the tested commit's date. The oldest spans 119 commits in h3 and 253 in Hono.
+- Re-recording edited tests was thought of after seeing the misses, so it needs confirming on another project. It is also slightly optimistic: those tests use a recording from the tested commit, not from the moment they were edited.
 - The one failure `vitest` and `coverage` missed in h3 was a bundle-size check: the planted bug made the code slightly longer. It reads the source through a bundler, not an import.
 - When a bug makes tests time out, the file may be cut off and counted as one failure, so failure counts can vary between runs.
 - In h3, 13 flaky failures were discarded, and 21 bugs were scored in a worktree where one test already failed. That test's failures were ignored.
@@ -144,6 +163,7 @@ If a run is interrupted, use the same command again and it carries on from the l
 | `--plant` | off | Plant bugs in the `--until` commit instead of undoing commits |
 | `--shared-by` | `3` | Plant only in files imported by at least this many others |
 | `--seed` | `1` | Change it to plant a different set of bugs |
+| `--ages` | none | With `--plant`, also score recordings this many days old, such as `1,7,30`. Can be added to a finished run |
 | `--since`, `--until` | whole history, `HEAD` | Limit the commit range. Every commit is tested with the dependencies installed now, so avoid going back past big upgrades |
 | `--projects` | all | Comma-separated Vitest project names to include |
 | `--config` | the repo's own | Use a different Vitest config |
@@ -156,7 +176,7 @@ Replays happen in temporary Git worktrees that are removed afterwards, so your c
 ## Limits
 
 - **Both kinds of break are stand-ins** for a mistake made while editing. An undone commit's failures often sit in tests it edited, which are easier to find, so the report counts the others separately.
-- **Coverage is fresh.** It is recorded right before each break. A real tool would often work from older recordings and could miss more.
+- **Coverage is fresh unless you use `--ages`.** Old recordings were tested only with planted bugs, on one snapshot of each project. No planted bug was in a file newer than the recording.
 - **Recording isn't free.** It needs a full suite run, and that cost isn't included in the test time shown.
 - **Test time is a sum** of each file's own duration, not time on the clock.
 - **Whole files only.** It doesn't select individual tests.

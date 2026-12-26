@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { pickBugs, sharedFiles } from './lib/plant.mjs'
-import { changedLines, isTest, selectByCoverage, selectByName, selectNearby } from './lib/select.mjs'
+import { changedLines, isTest, selectByCoverage, selectByName, selectNearby, selectOutdated } from './lib/select.mjs'
 import { linkDependencies } from './lib/worktree.mjs'
 
 const { values: opt } = parseArgs({
@@ -19,6 +19,7 @@ const { values: opt } = parseArgs({
     plant: { type: 'boolean', default: false },
     'shared-by': { type: 'string', default: '3' },
     seed: { type: 'string', default: '1' },
+    ages: { type: 'string' },
     config: { type: 'string' },
     projects: { type: 'string' },
     jobs: { type: 'string', default: '3' },
@@ -27,6 +28,8 @@ const { values: opt } = parseArgs({
   },
 })
 if (!opt.repo) throw new Error('usage: replay.mjs --repo <path> [--since <commit>] [--count 50] [--plant]')
+
+if (opt.ages && !opt.plant) throw new Error('--ages only works with --plant')
 
 const repo = fs.realpathSync(opt.repo)
 const srcDir = opt.src.replace(/\/$/, '') + '/'
@@ -254,6 +257,43 @@ async function score(dir, sha, { clean, limitMs, coverage }, { touched, editedTe
   }
 }
 
+/** Choose tests for every planted bug again, using a recording made `days` before the bug's commit. */
+async function scoreOldRecording(dir, days) {
+  const until = +git(repo, 'log', '-1', '--format=%ct', base) - days * 86400
+  const sha = git(repo, 'rev-list', '-1', '--first-parent', `--before=${until}`, base).trim()
+  if (!sha) throw new Error(`no commit is ${days} days older than ${base}`)
+  const { coverage } = await record(dir, sha)
+  const since = git(repo, 'diff', '--no-renames', '--name-only', sha, base).trim().split('\n')
+  const edited = new Set(since)
+  const readSource = (f) => git(repo, 'show', `${base}:${f}`)
+  const selections = results.map((r) => {
+    const tests = Object.keys(r.testMs)
+    plant(dir, base, bugs[r.sha])
+    const changed = changedLines(git(dir, 'diff', '-U0', '--no-ext-diff', base, '--', ...r.touched))
+    const picked = selectByCoverage(coverage, changed, readSource)
+    const asIs = tests.filter((t) => picked.has(t) || !coverage[t])
+    // files re-recorded whenever they were edited make the choice a fresh recording would
+    const mixed = tests.filter((t) => (edited.has(t.split('|')[1]) ? r.selected.coverage : asIs).includes(t))
+    const withOutdated = (chosen, editedTests) => {
+      const extra = selectOutdated(tests, coverage, r.touched, editedTests)
+      return tests.filter((t) => extra.has(t) || chosen.includes(t))
+    }
+    return {
+      [`coverage, ${days}d old`]: asIs,
+      [`coverage, ${days}d old, edited tests always run`]: withOutdated(asIs, edited),
+      [`coverage, ${days}d old, edited tests re-recorded`]: withOutdated(mixed, new Set()),
+    }
+  })
+  const recording = {
+    sha: sha.slice(0, 8),
+    commits: +git(repo, 'rev-list', '--count', `${sha}..${base}`),
+    sourceFiles: since.filter(isSource).length,
+    recordedTests: Object.keys(coverage).length,
+  }
+  console.log(`scored a recording from ${days} days earlier`, recording)
+  return { recording, selections }
+}
+
 const bugs = opt.plant ? Object.fromEntries(plantBugs().map((b) => [b.id, b])) : null
 const base = git(repo, 'rev-parse', '--short', opt.until).trim()
 // each entry is a commit to undo or, with --plant, a bug to add to one commit
@@ -264,8 +304,17 @@ if (previous && String(previous.commits) !== String(commits)) {
 }
 const results = previous?.results ?? []
 const errors = []
+const recordings = previous?.recordings ?? {}
+const save = () =>
+  fs.writeFileSync(
+    opt.out,
+    JSON.stringify({ repo: path.basename(repo), planted: opt.plant, commits, recordings, results, errors })
+  )
 const finished = new Set(results.map((r) => r.sha))
 const queue = commits.filter((c) => !finished.has(c))
+const ages = opt.ages?.split(',').map(Number) ?? []
+const ageQueue = [...ages]
+const aged = {}
 console.log(`replaying ${queue.length} of ${commits.length} ${bugs ? 'planted bugs' : 'commits'}`)
 
 const dirs = []
@@ -281,10 +330,10 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   })
 }
 try {
-  for (let i = 0; i < Math.min(+opt.jobs, queue.length); i++) dirs.push(makeWorktree(i))
+  for (let i = 0; i < Math.min(+opt.jobs, Math.max(queue.length, ages.length)); i++) dirs.push(makeWorktree(i))
   await Promise.all(
     [...dirs].map(async (dir) => {
-      const healthy = bugs && (await record(dir, base))
+      const healthy = bugs && queue.length && (await record(dir, base))
       for (let sha; (sha = queue.shift()); ) {
         try {
           const r = bugs
@@ -299,10 +348,20 @@ try {
           errors.push({ sha, error: String(e.message).slice(0, 2000) })
           console.error(`${sha} ERROR ${String(e.message).slice(0, 500)}`)
         }
-        fs.writeFileSync(opt.out, JSON.stringify({ repo: path.basename(repo), planted: opt.plant, commits, results, errors }))
+        save()
       }
     })
   )
+  await Promise.all(
+    [...dirs].map(async (dir) => {
+      for (let days; (days = ageQueue.shift()); ) aged[days] = await scoreOldRecording(dir, days)
+    })
+  )
+  for (const days of ages) {
+    recordings[days] = aged[days].recording
+    results.forEach((r, i) => Object.assign(r.selected, aged[days].selections[i]))
+  }
+  if (ages.length) save()
 } finally {
   cleanUp()
 }

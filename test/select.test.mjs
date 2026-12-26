@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { changedLines, enclosingFunctions, selectByCoverage, selectByName, selectNearby } from '../lib/select.mjs'
+import { changedLines, enclosingFunctions, selectByCoverage, selectByName, selectNearby, selectOutdated } from '../lib/select.mjs'
 
 const source = `const LIMIT = 1
 export const outer = (a) => {
@@ -60,4 +60,12 @@ test('name search finds whole-word mentions of the edited function', () => {
   assert.deepEqual(pick(4), ['|a.test.ts'])
   assert.deepEqual(pick(13), ['|c.test.ts'])
   assert.deepEqual(pick(1), [])
+})
+
+test('an old recording adds edited tests, and everything for a file it never saw', () => {
+  const tests = ['|a.test.ts', '|b.test.ts']
+  const coverage = { '|a.test.ts': { 'a.ts': { f: true } } }
+  const pick = (file) => [...selectOutdated(tests, coverage, [file], new Set(['b.test.ts']))]
+  assert.deepEqual(pick('a.ts'), ['|b.test.ts'])
+  assert.deepEqual(pick('new.ts'), tests)
 })

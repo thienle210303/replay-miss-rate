@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
 
-const { repo, planted, commits, results, errors } = JSON.parse(fs.readFileSync(process.argv[2] ?? 'results.json', 'utf8'))
+const { repo, planted, recordings = {}, commits, results, errors } = JSON.parse(fs.readFileSync(process.argv[2] ?? 'results.json', 'utf8'))
 const fileOf = (failure) => failure.split('|').slice(0, 2).join('|')
 const sum = (xs) => xs.reduce((a, b) => a + b, 0)
 const count = (test) => results.filter(test).length
@@ -26,6 +26,8 @@ console.log(`- replayed without error: ${results.length}`)
 console.log(`- ${planted ? 'the bug' : 'undoing the change'} broke at least one test: ${broken.length} ${unit}, ${total} failing tests`)
 if (!planted) console.log(`- of those failures, in test files the commit did not edit: ${totalDistant}`)
 console.log(`- ${unit} where a test hung: ${count((r) => r.truth.some((f) => f.endsWith('|<hung>')))}`)
+for (const [days, r] of Object.entries(recordings))
+  console.log(`- recording ${days} days old: made at ${r.sha}, ${r.commits} commits and ${r.sourceFiles} changed source files earlier`)
 console.log(`- flaky failures discarded: ${sum(results.map((r) => r.flaky))}`)
 console.log(`- ${unit} with failures before the break (ignored): ${count((r) => r.cleanFailures)}`)
 console.log(`- ${unit} where vitest's own selection crashed, so it ran everything: ${count((r) => r.vitestFellBack)}\n`)
