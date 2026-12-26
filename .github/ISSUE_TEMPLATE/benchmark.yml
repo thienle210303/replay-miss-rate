@@ -1,0 +1,19 @@
+name: Benchmark result
+description: Share a replay of another repository
+title: "Benchmark: <repo>"
+body:
+  - type: input
+    id: repo
+    attributes: { label: Repository and commit, placeholder: "https://github.com/owner/repo at abc1234" }
+    validations: { required: true }
+  - type: input
+    id: command
+    attributes: { label: Command, placeholder: "node replay.mjs --repo ../repo --since abc1234" }
+    validations: { required: true }
+  - type: textarea
+    id: report
+    attributes: { label: Output of report.mjs }
+    validations: { required: true }
+  - type: textarea
+    id: notes
+    attributes: { label: Anything unusual about how the repo organises its tests }

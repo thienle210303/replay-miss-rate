@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { changedLines, enclosingFunctions, selectByCoverage, selectByFolder } from '../lib/select.mjs'
+import { changedLines, enclosingFunctions, selectByCoverage, selectNearby } from '../lib/select.mjs'
 
 const source = `const LIMIT = 1
 export const outer = (a) => {
@@ -45,6 +45,10 @@ test('coverage selection narrows by function and widens when unsure', () => {
   assert.deepEqual(pick(16), ['|calls.test.ts', '|loads.test.ts']) // '#grow' was never recorded
 })
 
-test('folder selection matches siblings only', () => {
-  assert.deepEqual([...selectByFolder(['p|src/a/x.test.ts', 'p|src/b/y.test.ts'], ['src/a/x.ts'])], ['p|src/a/x.test.ts'])
+test('nearby selection matches siblings and same-named tests', () => {
+  const tests = ['p|src/a/x.test.ts', 'p|src/b/y.test.ts', 'p|test/Z.extra.test.ts', 'p|test/index.test.ts']
+  const pick = (...files) => [...selectNearby(tests, files)]
+  assert.deepEqual(pick('src/a/x.ts'), [tests[0]])
+  assert.deepEqual(pick('src/core/Z.ts'), [tests[2]])
+  assert.deepEqual(pick('src/core/index.ts'), [])
 })
